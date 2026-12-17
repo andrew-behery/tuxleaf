@@ -1,8 +1,11 @@
 # Tuxleaf
 
-I could open books I bought on Amazon in Kindle for Web on my Linux desktop. When I searched for an EPUB I’d sent to my Kindle, it was missing. The same file opened on my e-reader. I wanted to read it beside another window on my computer.
+This is a Kindle for Linux Application.
 
-Tuxleaf was my experiment in making Amazon’s Android reader feel at home on Linux. I opened a personal upload in the working prototype.
+Amazon doesn't publish a native Linux application on Linux. While the Web reader is available, any documents you send to Kindle don't show up there.
+
+
+Tuxleaf was my experiment in making Amazon’s Android reader feel at home on Linux. Using an android emulator which I was able to get lean, intractable with low latency and even use keyboard shortcuts. Once installed it went straight to the kindle login. No fiddling with emulation or android at all. It felt exactly like a native up.
 
 **This is a source-only case study.** There’s no installer, release build, update feed or automated runtime download here. This snapshot can’t launch the reader on its own.
 
