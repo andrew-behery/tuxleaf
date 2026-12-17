@@ -1,0 +1,30 @@
+Send desktop shortcuts to the resident Flatpak controller. Use the same Gio actions
+as the application menu and tray. Never pass the keystroke through to Android.
+
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -431,6 +431,24 @@
+     bool repeat = event->repeat;
+ 
++    if (ctrl && !shift && !(mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))
++            && (sdl_keycode == SDLK_COMMA || sdl_keycode == SDLK_Q)
++            && getenv("KFL_BRIDGE")) {
++        if (down && !repeat) {
++            const char *args[] = {
++                "/usr/bin/gapplication", "action",
++                "io.github.andrew_behery.Tuxleaf",
++                sdl_keycode == SDLK_Q ? "quit" : "preferences", NULL
++            };
++            SDL_Process *process = SDL_CreateProcess(args, false);
++            if (process) {
++                SDL_DestroyProcess(process);
++            } else {
++                LOGW("Desktop shortcut failed: %s", SDL_GetError());
++            }
++        }
++        return;
++    }
+     // Either the modifier includes a shortcut modifier, or the key
+     // press/release is a modifier key.
+     // The second condition is necessary to ignore the release of the modifier
+     // key (because in this case mod is 0).

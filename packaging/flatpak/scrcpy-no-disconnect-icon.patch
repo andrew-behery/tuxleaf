@@ -1,0 +1,28 @@
+Tuxleaf: with SCRCPY_NO_DISCONNECT_ICON set, close the window at once when the link
+to Android drops, keeping the last picture, instead of blanking it and showing scrcpy's
+"disconnected" icon for 2 seconds. The launcher reopens Kindle's window itself (with a card in
+between), so the icon only read as a crash. Applies to v5.0.1, after scrcpy-physical-pixels.patch.
+
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -1,5 +1,7 @@
+ #include "screen.h"
+ 
++#include <stdlib.h>
++
+ #include <assert.h>
+ #include <string.h>
+ #include <SDL3/SDL.h>
+@@ -1258,6 +1260,12 @@
+                 // No window open
+                 return;
+             }
++            if (getenv("SCRCPY_NO_DISCONNECT_ICON")) {
++                // Tuxleaf reopens the window itself: close at once, keeping the last
++                // picture, instead of blanking it and showing the "disconnected" icon for 2 s
++                // (read as a crash). Not started, so sc_screen_handle_disconnection() returns.
++                return;
++            }
+ 
+             sc_input_manager_handle_event(&screen->im, event);
+ 

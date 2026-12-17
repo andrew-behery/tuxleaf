@@ -1,0 +1,4 @@
+Tuxleaf includes modifications to scrcpy by Romain Vimont and contributors.
+Upstream project https://github.com/Genymobile/scrcpy
+The client and server patches adapt display, input and window behavior for Tuxleaf.
+The Apache License, Version 2.0 applies to those patches.

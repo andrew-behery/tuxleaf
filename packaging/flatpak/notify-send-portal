@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Minimal notify-send shim backed by org.freedesktop.portal.Notification inside Flatpak."""
+
+import hashlib
+import os
+import sys
+
+STATUS_ID = "kfl-status"
+
+
+def _notification_id(title: str, body: str, priority: str) -> str:
+    if priority == "urgent":
+        return "kfl-" + hashlib.sha1(f"{title}\0{body}".encode()).hexdigest()[:12]
+    return STATUS_ID
+
+
+def main(argv: list[str]) -> int:
+    urgency = "normal"
+    clear_only = False
+    positional: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--clear":
+            clear_only = True
+            i += 1
+            continue
+        if arg in ("-a", "--app-name", "-i", "--icon", "-t", "--expire-time", "-c", "--category", "-h", "--hint"):
+            i += 2
+            continue
+        if arg in ("-u", "--urgency"):
+            if i + 1 < len(argv):
+                urgency = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        positional.append(arg)
+        i += 1
+
+    if clear_only:
+        try:
+            from gi.repository import Gio, GLib
+
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            bus.call_sync(
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Notification",
+                "RemoveNotification",
+                GLib.Variant("(s)", (STATUS_ID,)),
+                None,
+                Gio.DBusCallFlags.NONE,
+                3000,
+                None,
+            )
+        except Exception:
+            pass
+        return 0
+
+    if not positional:
+        return 0
+
+    title = positional[0]
+    body = positional[1] if len(positional) > 1 else ""
+    priority = {"low": "low", "critical": "urgent"}.get(urgency, "normal")
+
+    try:
+        from gi.repository import Gio, GLib
+
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        notif = {
+            "title": GLib.Variant("s", title),
+            "priority": GLib.Variant("s", priority),
+        }
+        if body:
+            notif["body"] = GLib.Variant("s", body)
+        app_id = os.environ.get("FLATPAK_ID")
+        if app_id:
+            icon = Gio.ThemedIcon.new(app_id).serialize()
+            if icon is not None:
+                notif["icon"] = icon
+        nid = _notification_id(title, body, priority)
+        bus.call_sync(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Notification",
+            "AddNotification",
+            GLib.Variant("(sa{sv})", (nid, notif)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            3000,
+            None,
+        )
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

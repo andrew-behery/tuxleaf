@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- A cutout for the bookmark keeps the icon legible in monochrome. -->
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color:#2e3436; }</style>
+  <g class="ColorScheme-Text" fill="currentColor">
+    <path d="M0 2.5h3.8q2.1 0 3.6 1.3v10.4q-1.5-1.3-3.6-1.3H0Z"/>
+    <path d="M16 2.5h-2v6.2l-2-1.6-2 1.6V3q-.8.3-1.4.8v10.4q1.5-1.3 3.6-1.3H16Z"/>
+  </g>
+</svg>

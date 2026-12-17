@@ -1,0 +1,10 @@
+__pycache__/
+dist/
+HANDOFF.md
+*.apk
+*.flatpak
+*.img
+*.qcow2
+*.key
+*.pem
+.env*

@@ -1,0 +1,600 @@
+Tuxleaf: scrcpy's own fix for blurry flex displays on HiDPI screens, backported to v5.0.1.
+
+Upstream: https://github.com/Genymobile/scrcpy/issues/7096 (flex display is blurry on HiDPI),
+fixed by https://github.com/Genymobile/scrcpy/pull/7122 (merged 2026-11-02) plus commit 154fa466,
+all on scrcpy's dev branch and not in a release yet. The four commits below are cherry-picked
+unchanged (`git format-patch v5.0.1..`). They make scrcpy size its window, the content and the
+--flex-display virtual display in physical pixels, so Kindle is drawn 1:1 instead of being
+upscaled from the window's logical size.
+
+Drop this patch (and build scrcpy-client from the release again) once a scrcpy release includes
+these commits.
+
+From 14d695150d6c275c4815f3a75149d9ecacf69f1d Mon Sep 17 00:00:00 2001
+From: Romain Vimont <rom@rom1v.com>
+Date: Thu, 22 Oct 2026 18:40:25 +0200
+Subject: [PATCH 1/4] Extract sc_screen_content_contains()
+
+Extract the check determining whether a point is inside the content
+rectangle into a separate function.
+
+As a side effect, the comparison is now performed on the float
+coordinates.
+
+PR #7122 <https://github.com/Genymobile/scrcpy/pull/7122>
+
+(cherry picked from commit 20cecf15c7047768adf38df99700657aa34fa0ea)
+---
+ app/src/input_manager.c | 9 +++------
+ app/src/screen.c        | 6 ++++++
+ app/src/screen.h        | 5 +++++
+ 3 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/input_manager.c b/app/src/input_manager.c
+index af6ef906..535051b3 100644
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -914,12 +914,9 @@ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
+     bool mouse_relative_mode = im->mp && im->mp->relative_mode;
+     if (video && !mouse_relative_mode && event->button == SDL_BUTTON_LEFT
+             && event->clicks == 2) {
+-        int32_t x = event->x;
+-        int32_t y = event->y;
+-        SDL_FRect *r = &im->screen->rect;
+-        bool outside = x < r->x || x >= r->x + r->w
+-                    || y < r->y || y >= r->y + r->h;
+-        if (outside) {
++        bool inside =
++            sc_screen_content_contains(im->screen, event->x, event->y);
++        if (!inside) {
+             if (down) {
+                 sc_screen_resize_to_fit(im->screen);
+             }
+diff --git a/app/src/screen.c b/app/src/screen.c
+index fec823e7..c7560384 100644
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -1309,6 +1309,12 @@ sc_screen_handle_disconnection(struct sc_screen *screen) {
+     }
+ }
+ 
++bool
++sc_screen_content_contains(struct sc_screen *screen, float x, float y) {
++    SDL_FRect *r = &screen->rect;
++    return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
++}
++
+ struct sc_point
+ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
+                                          int32_t x, int32_t y) {
+diff --git a/app/src/screen.h b/app/src/screen.h
+index ffa03608..80c564e2 100644
+--- a/app/src/screen.h
++++ b/app/src/screen.h
+@@ -211,6 +211,11 @@ struct sc_point
+ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
+                                         int32_t x, int32_t y);
+ 
++// return true if the point, expressed in SDL window coordinates, is inside the
++// content rectangle
++bool
++sc_screen_content_contains(struct sc_screen *screen, float x, float y);
++
+ static inline enum AVHWDeviceType
+ sc_screen_get_hw_type(struct sc_screen *screen) {
+     return sc_texture_get_hw_type(&screen->tex);
+
+From 32c2c36a13bf7f27c7d5840b749e73e33346f6af Mon Sep 17 00:00:00 2001
+From: Romain Vimont <rom@rom1v.com>
+Date: Thu, 22 Oct 2026 18:44:19 +0200
+Subject: [PATCH 2/4] Add sc_sdl_get_window_pixel_density()
+
+Extract the retrieval of the window pixel density to a helper, like the
+other SDL window wrappers.
+
+PR #7122 <https://github.com/Genymobile/scrcpy/pull/7122>
+
+(cherry picked from commit ddbffff0d712e8eeaf5b2dceda189dae13b1f481)
+---
+ app/src/screen.c   |  8 +-------
+ app/src/util/sdl.c | 13 +++++++++++++
+ app/src/util/sdl.h |  3 +++
+ 3 files changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/screen.c b/app/src/screen.c
+index c7560384..2deeaa67 100644
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -276,13 +276,7 @@ sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
+         goto end;
+     }
+ 
+-    float scale = SDL_GetWindowPixelDensity(screen->window);
+-    if (scale == 0) {
+-        // Just in case, but in practice the function can only fail when window
+-        // is invalid
+-        LOGE("Cannot get scale value: %s", SDL_GetError());
+-        scale = 1;
+-    }
++    float scale = sc_sdl_get_window_pixel_density(screen->window);
+ 
+     SDL_FRect geometry = {
+         .x = screen->rect.x * scale,
+diff --git a/app/src/util/sdl.c b/app/src/util/sdl.c
+index 5bfcdadc..66727dc7 100644
+--- a/app/src/util/sdl.c
++++ b/app/src/util/sdl.c
+@@ -83,6 +83,19 @@ sc_sdl_get_window_position(SDL_Window *window) {
+     return point;
+ }
+ 
++float
++sc_sdl_get_window_pixel_density(SDL_Window *window) {
++    float density = SDL_GetWindowPixelDensity(window);
++    if (density == 0) {
++        LOGE("Could not get window pixel density: %s", SDL_GetError());
++        LOGE("Please report the error");
++        assert(!"unexpected");
++        density = 1;
++    }
++
++    return density;
++}
++
+ void
+ sc_sdl_set_window_position(SDL_Window *window, struct sc_point point) {
+     bool ok = SDL_SetWindowPosition(window, point.x, point.y);
+diff --git a/app/src/util/sdl.h b/app/src/util/sdl.h
+index e1d49cc4..748e049f 100644
+--- a/app/src/util/sdl.h
++++ b/app/src/util/sdl.h
+@@ -25,6 +25,9 @@ sc_sdl_get_window_position(SDL_Window *window);
+ void
+ sc_sdl_set_window_position(SDL_Window *window, struct sc_point point);
+ 
++float
++sc_sdl_get_window_pixel_density(SDL_Window *window);
++
+ void
+ sc_sdl_show_window(SDL_Window *window);
+ 
+
+From 2ac875b1d184d0bd7b2237ec34edc5b5cd3fedff Mon Sep 17 00:00:00 2001
+From: Romain Vimont <rom@rom1v.com>
+Date: Sat, 24 Oct 2026 16:03:18 +0200
+Subject: [PATCH 3/4] Express window size in physical pixels
+
+Previously, the window size was expressed in logical units: on HiDPI
+displays, it was scaled by the window pixel density.
+
+Instead, always express it in physical pixels. This is especially
+relevant for flex displays: in logical units, the virtual display is
+created with a size smaller than the window in physical pixels, then
+upscaled.
+
+On HiDPI displays, this changes the meaning of `--window-width` and
+`--window-height`. The initial window may also be smaller when the
+device screen is smaller than the computer screen.
+
+Fixes #7096 <https://github.com/Genymobile/scrcpy/issues/7096>
+PR #7122 <https://github.com/Genymobile/scrcpy/pull/7122>
+
+(cherry picked from commit 8b585e5f51ca6878d30f870045e119f143bcbdcb)
+---
+ app/src/input_manager.c |   4 +-
+ app/src/screen.c        | 138 ++++++++++++++++++++++++++--------------
+ app/src/screen.h        |   4 +-
+ app/src/util/sdl.c      |  19 ++++++
+ app/src/util/sdl.h      |   3 +
+ 5 files changed, 116 insertions(+), 52 deletions(-)
+
+diff --git a/app/src/input_manager.c b/app/src/input_manager.c
+index 535051b3..d653934e 100644
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -727,8 +727,8 @@ sc_input_manager_process_key(struct sc_input_manager *im,
+ }
+ 
+ static struct sc_position
+-sc_input_manager_get_position(struct sc_input_manager *im, int32_t x,
+-                                                           int32_t y) {
++sc_input_manager_get_position(struct sc_input_manager *im, float x,
++                                                           float y) {
+     if (im->mp->relative_mode) {
+         // No absolute position
+         return (struct sc_position) {
+diff --git a/app/src/screen.c b/app/src/screen.c
+index 2deeaa67..2d70c064 100644
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -47,9 +47,25 @@ is_windowed(struct sc_screen *screen) {
+                                                  | SDL_WINDOW_MAXIMIZED));
+ }
+ 
++static struct sc_size
++sc_screen_get_window_size(struct sc_screen *screen) {
++    return sc_sdl_get_window_size_in_pixels(screen->window);
++}
++
++static void
++sc_screen_set_window_size(struct sc_screen *screen, struct sc_size size) {
++    float density = sc_sdl_get_window_pixel_density(screen->window);
++    // Round to the nearest integer
++    size.width = MAX(1, size.width / density + 0.5f);
++    size.height = MAX(1, size.height / density + 0.5f);
++
++    sc_sdl_set_window_size(screen->window, size);
++}
++
+ // get the preferred display bounds (i.e. the screen bounds with some margins)
+ static bool
+-get_preferred_display_bounds(struct sc_size *bounds) {
++sc_screen_get_preferred_display_bounds(struct sc_screen *screen,
++                                       struct sc_size *bounds) {
+     SDL_Rect rect;
+     SDL_DisplayID display = SDL_GetPrimaryDisplay();
+     if (!display) {
+@@ -63,8 +79,10 @@ get_preferred_display_bounds(struct sc_size *bounds) {
+         return false;
+     }
+ 
+-    bounds->width = MAX(0, rect.w - DISPLAY_MARGINS);
+-    bounds->height = MAX(0, rect.h - DISPLAY_MARGINS);
++    float scale = sc_sdl_get_window_pixel_density(screen->window);
++    bounds->width = MAX(0, (rect.w - DISPLAY_MARGINS) * scale);
++    bounds->height = MAX(0, (rect.h - DISPLAY_MARGINS) * scale);
++
+     return true;
+ }
+ 
+@@ -84,8 +102,10 @@ is_optimal_size(struct sc_size current_size, struct sc_size content_size) {
+ //  - it keeps the aspect ratio
+ //  - it scales down to make it fit in the display_size
+ static struct sc_size
+-get_optimal_size(struct sc_size current_size, struct sc_size content_size,
+-                 bool within_display_bounds) {
++sc_screen_get_optimal_size(struct sc_screen *screen,
++                           struct sc_size current_size,
++                           struct sc_size content_size,
++                           bool within_display_bounds) {
+     if (content_size.width == 0 || content_size.height == 0) {
+         // avoid division by 0
+         return current_size;
+@@ -95,7 +115,7 @@ get_optimal_size(struct sc_size current_size, struct sc_size content_size,
+ 
+     struct sc_size display_size;
+     if (!within_display_bounds ||
+-            !get_preferred_display_bounds(&display_size)) {
++            !sc_screen_get_preferred_display_bounds(screen, &display_size)) {
+         // do not constraint the size
+         window_size = current_size;
+     } else {
+@@ -126,11 +146,15 @@ get_optimal_size(struct sc_size current_size, struct sc_size content_size,
+ // initially, there is no current size, so use the frame size as current size
+ // req_width and req_height, if not 0, are the sizes requested by the user
+ static inline struct sc_size
+-get_initial_optimal_size(struct sc_size content_size, uint16_t req_width,
+-                         uint16_t req_height) {
++sc_screen_get_initial_optimal_size(struct sc_screen *screen) {
++    struct sc_size content_size = screen->content_size;
++    uint16_t req_width = screen->req.width;
++    uint16_t req_height = screen->req.height;
++
+     struct sc_size window_size;
+     if (!req_width && !req_height) {
+-        window_size = get_optimal_size(content_size, content_size, true);
++        window_size = sc_screen_get_optimal_size(screen, content_size,
++                                                 content_size, true);
+     } else {
+         if (req_width) {
+             window_size.width = req_width;
+@@ -246,7 +270,7 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
+ 
+ static void
+ sc_screen_update_content_rect(struct sc_screen *screen) {
+-    struct sc_size window_size = sc_sdl_get_window_size(screen->window);
++    struct sc_size window_size = sc_screen_get_window_size(screen);
+     compute_content_rect(window_size, screen->content_size,
+                          screen->is_icon_active, screen->render_fit,
+                          &screen->rect);
+@@ -276,14 +300,7 @@ sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
+         goto end;
+     }
+ 
+-    float scale = sc_sdl_get_window_pixel_density(screen->window);
+-
+-    SDL_FRect geometry = {
+-        .x = screen->rect.x * scale,
+-        .y = screen->rect.y * scale,
+-        .w = screen->rect.w * scale,
+-        .h = screen->rect.h * scale,
+-    };
++    SDL_FRect geometry = screen->rect;
+     enum sc_orientation orientation = screen->orientation;
+ 
+     const SDL_FRect *srcrect = NULL;
+@@ -359,10 +376,12 @@ sc_screen_on_resize(struct sc_screen *screen, const SDL_WindowEvent *event) {
+         return;
+     }
+ 
++    assert(event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
++            || event->type == SDL_EVENT_WINDOW_RESIZED);
++
+     if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+         sc_screen_render(screen, true);
+-    } else {
+-        assert(event->type == SDL_EVENT_WINDOW_RESIZED);
++
+         if (screen->flex_display) {
+             assert(!(event->data1 & ~0xFFFF));
+             assert(!(event->data2 & ~0xFFFF));
+@@ -607,6 +626,13 @@ sc_screen_init(struct sc_screen *screen,
+         goto error_destroy_fps_counter;
+     }
+ 
++    // The window has been created with a size in logical units
++    struct sc_size size = {
++        .width = width,
++        .height = height,
++    };
++    sc_screen_set_window_size(screen, size);
++
+     screen->renderer = SDL_CreateRenderer(screen->window, NULL);
+     if (!screen->renderer) {
+         LOGE("Could not create renderer: %s", SDL_GetError());
+@@ -774,9 +800,7 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
+         .y = y,
+     };
+ 
+-    struct sc_size window_size =
+-        get_initial_optimal_size(screen->content_size, screen->req.width,
+-                                                       screen->req.height);
++    struct sc_size window_size = sc_screen_get_initial_optimal_size(screen);
+ 
+     if (screen->flex_display
+             && window_size.width == screen->content_size.width
+@@ -788,7 +812,7 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
+ 
+     assert(is_windowed(screen));
+     set_aspect_ratio(screen, screen->content_size);
+-    sc_sdl_set_window_size(screen->window, window_size);
++    sc_screen_set_window_size(screen, window_size);
+     sc_sdl_set_window_position(screen->window, position);
+ 
+     if (screen->req.fullscreen) {
+@@ -875,17 +899,18 @@ resize_for_content(struct sc_screen *screen, struct sc_size old_content_size,
+ 
+     struct sc_size target_size = new_content_size;
+     if (!screen->flex_display) {
+-        struct sc_size window_size = sc_sdl_get_window_size(screen->window);
++        struct sc_size window_size = sc_screen_get_window_size(screen);
+         // Scale proportionally
+         target_size.width = (uint32_t) window_size.width * target_size.width
+                           / old_content_size.width;
+         target_size.height = (uint32_t) window_size.height * target_size.height
+                            / old_content_size.height;
+     }
+-    target_size = get_optimal_size(target_size, new_content_size, true);
++    target_size = sc_screen_get_optimal_size(screen, target_size,
++                                             new_content_size, true);
+     assert(is_windowed(screen));
+     set_aspect_ratio(screen, new_content_size);
+-    sc_sdl_set_window_size(screen->window, target_size);
++    sc_screen_set_window_size(screen, target_size);
+ }
+ 
+ static void
+@@ -898,7 +923,7 @@ set_content_size(struct sc_screen *screen, struct sc_size new_content_size,
+             resize_for_content(screen, screen->content_size, new_content_size);
+         } else if (screen->flex_display) {
+             // Force a display resize, the client cannot resize in fullscreen
+-            struct sc_size size = sc_sdl_get_window_size(screen->window);
++            struct sc_size size = sc_screen_get_window_size(screen);
+             sc_screen_request_resize_display(screen, size.width, size.height);
+         } else if (!screen->resize_pending) {
+             // Store the windowed size to be able to compute the optimal size
+@@ -1075,26 +1100,30 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
+         return;
+     }
+ 
+-    struct sc_size window_size = sc_sdl_get_window_size(screen->window);
++    struct sc_size window_size = sc_screen_get_window_size(screen);
+ 
+     if (screen->render_fit == SC_RENDER_FIT_UNSCALED) {
+         struct sc_size content_size = screen->content_size;
+         set_aspect_ratio(screen, content_size);
+-        sc_sdl_set_window_size(screen->window, content_size);
++        sc_screen_set_window_size(screen, content_size);
+ 
+-        int32_t x_offset = 0;
++        float x_offset = 0;
+         if (content_size.width < window_size.width) {
+-            x_offset = (window_size.width - content_size.width) / 2;
++            x_offset = (window_size.width - content_size.width) / 2.f;
+         }
+-        int32_t y_offset = 0;
++        float y_offset = 0;
+         if (content_size.height < window_size.height) {
+-            y_offset = (window_size.height - content_size.height) / 2;
++            y_offset = (window_size.height - content_size.height) / 2.f;
+         }
+         assert(x_offset >= 0 && y_offset >= 0);
+         if (x_offset || y_offset) {
++            // The window position is always expressed in SDL window
++            // coordinates
++            float scale = sc_sdl_get_window_pixel_density(screen->window);
++
+             struct sc_point pos = sc_sdl_get_window_position(screen->window);
+-            pos.x += x_offset;
+-            pos.y += y_offset;
++            pos.x += (int32_t) ((x_offset / scale) + 0.5f);
++            pos.y += (int32_t) ((y_offset / scale) + 0.5f);
+             sc_sdl_set_window_position(screen->window, pos);
+         }
+ 
+@@ -1105,23 +1134,27 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
+ 
+     assert(screen->render_fit == SC_RENDER_FIT_LETTERBOX);
+ 
+-    struct sc_point point = sc_sdl_get_window_position(screen->window);
+-
+     struct sc_size optimal_size =
+-        get_optimal_size(window_size, screen->content_size, false);
++        sc_screen_get_optimal_size(screen, window_size, screen->content_size,
++                                   false);
+ 
+     // Center the window related to the device screen
+     assert(optimal_size.width <= window_size.width);
+     assert(optimal_size.height <= window_size.height);
+ 
+-    struct sc_point new_position = {
+-        .x = point.x + (window_size.width - optimal_size.width) / 2,
+-        .y = point.y + (window_size.height - optimal_size.height) / 2,
+-    };
++    float x_offset = (window_size.width - optimal_size.width) / 2.f;
++    float y_offset = (window_size.height - optimal_size.height) / 2.f;
++
++    // The window position is always expressed in SDL window coordinates
++    float scale = sc_sdl_get_window_pixel_density(screen->window);
++
++    struct sc_point pos = sc_sdl_get_window_position(screen->window);
++    pos.x += (int32_t) ((x_offset / scale) + 0.5f);
++    pos.y += (int32_t) ((y_offset / scale) + 0.5f);
+ 
+     set_aspect_ratio(screen, screen->content_size);
+-    sc_sdl_set_window_size(screen->window, optimal_size);
+-    sc_sdl_set_window_position(screen->window, new_position);
++    sc_screen_set_window_size(screen, optimal_size);
++    sc_sdl_set_window_position(screen->window, pos);
+     LOGD("Resized to optimal size: %ux%u", optimal_size.width,
+                                            optimal_size.height);
+ }
+@@ -1305,25 +1338,34 @@ sc_screen_handle_disconnection(struct sc_screen *screen) {
+ 
+ bool
+ sc_screen_content_contains(struct sc_screen *screen, float x, float y) {
++    // screen->rect is expressed in physical pixels
++    float scale = sc_sdl_get_window_pixel_density(screen->window);
++    x *= scale;
++    y *= scale;
++
+     SDL_FRect *r = &screen->rect;
+     return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
+ }
+ 
+ struct sc_point
+ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
+-                                         int32_t x, int32_t y) {
++                                         float wx, float wy) {
+     assert(screen->video);
+ 
+     enum sc_orientation orientation = screen->orientation;
+ 
++    float scale = sc_sdl_get_window_pixel_density(screen->window);
++    wx *= scale;
++    wy *= scale;
++
+     int32_t w = screen->content_size.width;
+     int32_t h = screen->content_size.height;
+ 
+     // screen->rect must be initialized to avoid a division by zero
+     assert(screen->rect.w && screen->rect.h);
+ 
+-    x = (int64_t) (x - screen->rect.x) * w / screen->rect.w;
+-    y = (int64_t) (y - screen->rect.y) * h / screen->rect.h;
++    int32_t x = (wx - screen->rect.x) * w / screen->rect.w;
++    int32_t y = (wy - screen->rect.y) * h / screen->rect.h;
+ 
+     struct sc_point result;
+     switch (orientation) {
+diff --git a/app/src/screen.h b/app/src/screen.h
+index 80c564e2..83df7958 100644
+--- a/app/src/screen.h
++++ b/app/src/screen.h
+@@ -206,10 +206,10 @@ void
+ sc_screen_handle_disconnection(struct sc_screen *screen);
+ 
+ // convert point from window coordinates to frame coordinates
+-// x and y are expressed in pixels
++// x and y are expressed in SDL window coordinates
+ struct sc_point
+ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
+-                                        int32_t x, int32_t y);
++                                         float x, float y);
+ 
+ // return true if the point, expressed in SDL window coordinates, is inside the
+ // content rectangle
+diff --git a/app/src/util/sdl.c b/app/src/util/sdl.c
+index 66727dc7..64cac734 100644
+--- a/app/src/util/sdl.c
++++ b/app/src/util/sdl.c
+@@ -56,6 +56,25 @@ sc_sdl_get_window_size(SDL_Window *window) {
+     return size;
+ }
+ 
++struct sc_size
++sc_sdl_get_window_size_in_pixels(SDL_Window *window) {
++    int width;
++    int height;
++    bool ok = SDL_GetWindowSizeInPixels(window, &width, &height);
++    if (!ok) {
++        LOGE("Could not get window size in pixels: %s", SDL_GetError());
++        LOGE("Please report the error");
++        // fatal error
++        abort();
++    }
++
++    struct sc_size size = {
++        .width = width,
++        .height = height,
++    };
++    return size;
++}
++
+ void
+ sc_sdl_set_window_size(SDL_Window *window, struct sc_size size) {
+     bool ok = SDL_SetWindowSize(window, size.width, size.height);
+diff --git a/app/src/util/sdl.h b/app/src/util/sdl.h
+index 748e049f..c357adff 100644
+--- a/app/src/util/sdl.h
++++ b/app/src/util/sdl.h
+@@ -16,6 +16,9 @@ sc_sdl_create_window(const char *title, int64_t x, int64_t y, int64_t width,
+ struct sc_size
+ sc_sdl_get_window_size(SDL_Window *window);
+ 
++struct sc_size
++sc_sdl_get_window_size_in_pixels(SDL_Window *window);
++
+ void
+ sc_sdl_set_window_size(SDL_Window *window, struct sc_size size);
+ 
+
+From 6b4de748daa98c1f7ae4028507d93386d093970e Mon Sep 17 00:00:00 2001
+From: Romain Vimont <rom@rom1v.com>
+Date: Sun, 22 Nov 2026 19:30:31 +0100
+Subject: [PATCH 4/4] Fix pixel-perfect resize on HiDPI screens
+
+The window resize must be expressed in physical pixels.
+
+This change was forgotten in 8b585e5f51ca6878d30f870045e119f143bcbdcb.
+
+Refs #7122 <https://github.com/Genymobile/scrcpy/pull/7122>
+
+(cherry picked from commit 154fa466c8c200faec3ebd0f5fed817d6eecdc72)
+---
+ app/src/screen.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/src/screen.c b/app/src/screen.c
+index 2d70c064..9fe4eb1a 100644
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -1169,7 +1169,7 @@ sc_screen_resize_to_pixel_perfect(struct sc_screen *screen) {
+ 
+     struct sc_size content_size = screen->content_size;
+     set_aspect_ratio(screen, content_size);
+-    sc_sdl_set_window_size(screen->window, content_size);
++    sc_screen_set_window_size(screen, content_size);
+     LOGD("Resized to pixel-perfect: %ux%u", content_size.width,
+                                             content_size.height);
+ }
